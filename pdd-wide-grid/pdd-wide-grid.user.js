@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         拼多多寬屏多欄網格（預設6欄＋4/6欄切換）
 // @namespace    pdd-wide-grid
-// @version      1.2.6
-// @description  把拼多多網頁/H5 商品流（首頁／搜尋／分類）改為填滿視窗的多欄網格：預設6欄，右上角按鈕與 Alt+2/4/6 可切換欄數，Alt+0 恢復自動；點進商品詳情頁自動停用並還原原版版型。Alt+D 輸出診斷，Alt+9 開關腳本。
+// @version      1.2.7
+// @description  把拼多多網頁/H5 商品流改為填滿視窗的多欄網格（預設6欄，右上角按鈕與 Alt+2/4/6 切換）；點進商品頁自動還原為置中閱讀卡片＋柔和背景；按 Delete 可返回上一頁。Alt+D 輸出診斷，Alt+9 開關腳本。
 // @author       lead (DeepSeek Harness)
 // @match        https://mobile.yangkeduo.com/*
 // @match        https://*.yangkeduo.com/*
@@ -38,7 +38,7 @@
     try {
       if (typeof GM_setValue === 'function') GM_setValue(STORE_KEY, v);
       else localStorage.setItem(STORE_KEY, String(v));
-    } catch (e) {}
+    } catch (e) { }
   }
 
   var state = { enabled: true, cols: storeGet() };
@@ -69,10 +69,69 @@
         Array.prototype.slice.call(doc.querySelectorAll('[data-pdd-cols]')).forEach(function (el) {
           el.removeAttribute('data-pdd-cols');
         });
-      } catch (e) {}
+      } catch (e) { }
     });
     var bar = document.getElementById('pdd-wide-switcher');
     if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+  }
+
+  function cleanupDetail() {
+    var st = document.getElementById('pdd-detail-style');
+    if (st && st.parentNode) st.parentNode.removeChild(st);
+    var btn = document.getElementById('pdd-back-btn');
+    if (btn && btn.parentNode) btn.parentNode.removeChild(btn);
+  }
+
+  function applyDetailStyle() {
+    if (!document.head && !document.documentElement) return;
+    if (!document.getElementById('pdd-detail-style')) {
+      var st = document.createElement('style');
+      st.id = 'pdd-detail-style';
+      st.textContent = [
+        'html { background: #f3f4f6 !important; }',
+        'body {',
+        '  margin-left: auto !important;',
+        '  margin-right: auto !important;',
+        '  background: #fff !important;',
+        '  min-height: 100vh !important;',
+        '  box-shadow: 0 0 28px rgba(0, 0, 0, 0.08) !important;',
+        '}',
+        '.pdd-go-to-app-pc { left: auto !important; right: 16px !important; }',
+        '#pdd-back-btn {',
+        '  position: fixed; top: 14px; left: 16px; z-index: 2147483647;',
+        '  padding: 7px 14px; border-radius: 999px; border: 1px solid #e5e5e5;',
+        '  background: rgba(255, 255, 255, 0.94); color: #333;',
+        '  font: 600 13px/1.2 system-ui, -apple-system, sans-serif;',
+        '  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1); cursor: pointer;',
+        '  backdrop-filter: blur(6px);',
+        '}',
+        '#pdd-back-btn:hover { background: #e02e24; color: #fff; border-color: #e02e24; }'
+      ].join('\n');
+      (document.head || document.documentElement).appendChild(st);
+    }
+    // 置中寬度 <= 800px 的 fixed 底欄/頂欄（避免貼在最左側）
+    try {
+      Array.prototype.slice.call(document.querySelectorAll('div')).forEach(function (el) {
+        if (el.id === 'pdd-back-btn') return;
+        var cs = csOf(el);
+        if (cs.position !== 'fixed') return;
+        var r = rectOf(el);
+        if (r && r.width >= 300 && r.width <= 800 && r.left < 40) {
+          el.style.setProperty('left', '0', 'important');
+          el.style.setProperty('right', '0', 'important');
+          el.style.setProperty('margin-left', 'auto', 'important');
+          el.style.setProperty('margin-right', 'auto', 'important');
+        }
+      });
+    } catch (e) { }
+    if (document.body && !document.getElementById('pdd-back-btn')) {
+      var btn = document.createElement('button');
+      btn.id = 'pdd-back-btn';
+      btn.type = 'button';
+      btn.textContent = '← 返回 (Del)';
+      btn.addEventListener('click', function () { history.back(); });
+      document.body.appendChild(btn);
+    }
   }
 
   function autoCols(vw) {
@@ -223,7 +282,7 @@
     try {
       gridHint = Array.prototype.slice.call(
         doc.querySelectorAll('[class*="grid"], [class*="Grid"], [class*="_2UcdXpt6"]'));
-    } catch (e) {}
+    } catch (e) { }
     gridHint.forEach(function (el) {
       var cs = csOf(el, doc.defaultView);
       var r = rectOf(el);
@@ -396,7 +455,7 @@
     try {
       hits = Array.prototype.slice.call(doc.querySelectorAll(
         '[class*="banner"], [class*="Banner"], [class*="carousel"], [class*="swiper"], [class*="slide"], [class*="hero"]'));
-    } catch (e) {}
+    } catch (e) { }
     var n = 0;
     hits.forEach(function (el) {
       if (n >= 3) return;
@@ -440,10 +499,17 @@
   }
 
   function apply() {
-    if (!state.enabled || !isAllowedPage()) {
+    if (!state.enabled) {
       cleanup();
+      cleanupDetail();
       return false;
     }
+    if (!isAllowedPage()) {
+      cleanup();
+      applyDetailStyle();
+      return false;
+    }
+    cleanupDetail();
     var ok = false;
     eachShadowDoc(function (doc) { if (applyInDoc(doc)) ok = true; });
     ensureSwitcher();
@@ -475,6 +541,14 @@
 
   // ---- 鍵盤快捷鍵 -------------------------------------------------
   window.addEventListener('keydown', function (e) {
+    if (!e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key === 'Delete') {
+      var tgt = e.target;
+      if (!tgt || (!tgt.isContentEditable && !/^(INPUT|TEXTAREA|SELECT)$/i.test(tgt.tagName))) {
+        e.preventDefault();
+        history.back();
+        return;
+      }
+    }
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
     var k = e.key;
     if (k === '0') { state.cols = null; storeSet(null); apply(); debug(); }
@@ -495,7 +569,7 @@
     new MutationObserver(debouncedApply).observe(document.body || document.documentElement, {
       childList: true, subtree: true
     });
-  } catch (e) {}
+  } catch (e) { }
 
   var scrollTimer = null;
   window.addEventListener('scroll', function () {
