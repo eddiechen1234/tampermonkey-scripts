@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         拼多多寬屏多欄網格（預設6欄＋4/6欄切換）
 // @namespace    pdd-wide-grid
-// @version      1.3.0
+// @version      1.3.1
 // @description  把拼多多網頁/H5 商品流改為填滿視窗的多欄網格（預設6欄，右上角按鈕與 Alt+2/4/6 切換）；在商品流點商品會自動開新分頁（原分頁不動）；商品頁自動還原為置中閱讀卡片＋柔和背景；按 Delete 可返回上一頁。Alt+D 輸出診斷，Alt+9 開關腳本。
 // @author       lead (DeepSeek Harness)
 // @match        https://mobile.yangkeduo.com/*
@@ -15,6 +15,7 @@
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_openInTab
+// @grant        unsafeWindow
 // ==/UserScript==
 
 (function () {
@@ -541,7 +542,10 @@
   }
 
   // ---- 點商品開新分頁（原分頁停在商品流） --------------------------
+  // 實測拼多多 H5：卡片是 generic clickable div（無 <a href>），
+  // 點擊後整頁跳轉 goods.html?goods_id=<12位數>；卡片外還包一層欄位 wrapper。
   var lastGridClick = 0;
+  var lastOpened = { url: '', at: 0 };
 
   function isDetailUrl(u) {
     try {
@@ -550,16 +554,56 @@
   }
 
   function openInNewTab(url) {
+    if (url === lastOpened.url && Date.now() - lastOpened.at < 2000) return true;
+    var ok = false;
     try {
       if (typeof GM_openInTab === 'function') {
         GM_openInTab(url, { active: true, insert: true, setParent: true });
-        return true;
+        ok = true;
       }
     } catch (e) { }
-    try { return !!window.open(url, '_blank', 'noopener'); } catch (e) { return false; }
+    if (!ok) {
+      try { ok = !!window.open(url, '_blank', 'noopener'); } catch (e) { }
+    }
+    if (ok) lastOpened = { url: url, at: Date.now() };
+    return ok;
   }
 
-  // 從商品卡片裡找商品頁網址：<a href> 優先，其次 data 屬性裡的 goods_id
+  function goodsUrl(goodsId) {
+    var u = new URL('/goods.html', location.origin);
+    u.searchParams.set('goods_id', String(goodsId));
+    return u.href;
+  }
+
+  // 在 React props/fiber 裡遞迴找 goods_id（卡片資料通常掛在這裡）
+  function findGoodsIdInObject(obj, depth, seen) {
+    if (!obj || typeof obj !== 'object' || depth > 6 || seen.has(obj)) return null;
+    seen.add(obj);
+    var keys;
+    try { keys = Object.keys(obj); } catch (e) { return null; }
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i], v;
+      try { v = obj[k]; } catch (e) { continue; }
+      if (/^goods_?id$/i.test(k) && (typeof v === 'number' || /^\d{5,}$/.test(String(v)))) return String(v);
+      if (typeof v === 'string') {
+        var m = v.match(/goods_id=(\d{5,})/);
+        if (m) return m[1];
+      }
+    }
+    for (var j = 0; j < keys.length; j++) {
+      var k2 = keys[j];
+      if (/^(return|child|sibling|stateNode|_owner|_store)$/.test(k2)) continue;
+      var v2;
+      try { v2 = obj[k2]; } catch (e) { continue; }
+      if (v2 && typeof v2 === 'object') {
+        var hit = findGoodsIdInObject(v2, depth + 1, seen);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  // 從商品卡片找商品頁網址：<a href> → data 屬性 → React props
   function goodsUrlFromCard(card) {
     try {
       var anchors = card.querySelectorAll('a[href]');
@@ -570,20 +614,34 @@
       var els = [card].concat(Array.prototype.slice.call(card.querySelectorAll('*')));
       for (var j = 0; j < els.length; j++) {
         var attrs = els[j].attributes;
-        if (!attrs) continue;
-        for (var k = 0; k < attrs.length; k++) {
-          var name = attrs[k].name.toLowerCase();
-          var val = attrs[k].value || '';
-          var m = val.match(/goods_id[=:"'\s]*(\d{5,})/);
-          if (!m && /(goods|item|product)/.test(name) && /^\d{5,}$/.test(val.trim())) {
-            m = [null, val.trim()];
-          }
-          if (m) {
-            var gu = new URL('/goods.html', location.origin);
-            gu.searchParams.set('goods_id', m[1]);
-            return gu.href;
+        if (attrs) {
+          for (var k = 0; k < attrs.length; k++) {
+            var name = attrs[k].name.toLowerCase();
+            var val = attrs[k].value || '';
+            var m = val.match(/goods_id[=:"'\s]*(\d{5,})/);
+            if (!m && name.indexOf('data-') === 0 && /^\d{11,13}$/.test(val.trim())) m = [null, val.trim()];
+            if (m) return goodsUrl(m[1]);
           }
         }
+        var keys = Object.keys(els[j]);
+        for (var r = 0; r < keys.length; r++) {
+          if (keys[r].indexOf('__react') === 0) {
+            var id = findGoodsIdInObject(els[j][keys[r]], 0, new Set());
+            if (id) return goodsUrl(id);
+          }
+        }
+      }
+      // 卡片本身的 React 資料可能掛在父層
+      var p = card.parentElement, hop = 0;
+      while (p && hop < 3) {
+        var pkeys = Object.keys(p);
+        for (var q = 0; q < pkeys.length; q++) {
+          if (pkeys[q].indexOf('__react') === 0) {
+            var pid = findGoodsIdInObject(p[pkeys[q]], 0, new Set());
+            if (pid) return goodsUrl(pid);
+          }
+        }
+        p = p.parentElement; hop++;
       }
     } catch (e) { }
     return null;
@@ -594,15 +652,24 @@
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     if (!isAllowedPage()) return;
     var path = (e.composedPath && e.composedPath()) || [];
-    var anchor = null, card = null;
+    var anchor = null, card = null, inGrid = false, hasBigImg = false;
     for (var i = 0; i < path.length; i++) {
       var el = path[i];
       if (!el || el.nodeType !== 1) continue;
       if (el.id === 'pdd-wide-switcher' || el.id === 'pdd-back-btn') return;
-      if (/^(INPUT|TEXTAREA|SELECT|BUTTON)$/i.test(el.tagName) && el.closest && !el.closest('[data-pdd-cols]')) return;
+      if (el.hasAttribute && el.hasAttribute('data-pdd-cols')) { inGrid = true; break; }
       if (!anchor && el.tagName === 'A' && el.href) anchor = el;
-      if (!card && el.parentElement && el.parentElement.hasAttribute &&
-          el.parentElement.hasAttribute('data-pdd-cols')) card = el;
+      // 卡片 = grid root 之下、只含一張大商品圖的最大祖先（跳過欄位 wrapper）
+      if (el.querySelectorAll) {
+        var big = 0;
+        var imgs = el.querySelectorAll('img');
+        for (var t = 0; t < imgs.length; t++) {
+          var r = rectOf(imgs[t]);
+          if (r && r.width >= IMG_MIN_W) big++;
+        }
+        if (big === 1) { card = el; hasBigImg = true; }
+        else if (big > 1) hasBigImg = true;
+      }
     }
     var url = null;
     if (anchor) {
@@ -612,7 +679,7 @@
       } catch (err) { }
     }
     if (!url && card) url = goodsUrlFromCard(card);
-    if (url) {
+    if (url && (inGrid || anchor)) {
       if (openInNewTab(url)) {
         e.preventDefault();
         e.stopPropagation();
@@ -620,9 +687,27 @@
       }
       return;
     }
-    // 卡片上找不到網址：先記下這次點擊，等 SPA 路由跳到商品頁時再攔（見下方 history hook）
-    if (card) lastGridClick = Date.now();
+    // 找不到網址：記下點擊，交給下方 Navigation API / history 後備攔截
+    if (inGrid || hasBigImg) lastGridClick = Date.now();
   }, true);
+
+  // 後備攔截：整頁跳轉（location.href）用 Navigation API（Chrome）
+  try {
+    var nav = (typeof unsafeWindow !== 'undefined' && unsafeWindow.navigation) || window.navigation;
+    if (nav && nav.addEventListener) {
+      nav.addEventListener('navigate', function (e) {
+        if (!state.enabled || !isAllowedPage()) return;
+        if (Date.now() - lastGridClick > 2000) return;
+        var dest;
+        try { dest = new URL(e.destination.url); } catch (err) { return; }
+        if (!isDetailUrl(dest)) return;
+        if (openInNewTab(dest.href)) {
+          lastGridClick = 0;
+          try { e.preventDefault(); } catch (err) { }
+        }
+      });
+    }
+  } catch (e) { }
 
   // ---- 鍵盤快捷鍵 -------------------------------------------------
   window.addEventListener('keydown', function (e) {
