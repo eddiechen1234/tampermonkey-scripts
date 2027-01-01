@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         拼多多寬屏多欄網格（預設6欄＋4/6欄切換）
 // @namespace    pdd-wide-grid
-// @version      1.3.2
+// @version      1.3.3
 // @description  把拼多多網頁/H5 商品流改為填滿視窗的多欄網格（預設6欄，右上角按鈕與 Alt+2/4/6 切換）；在商品流點商品會自動開新分頁（原分頁不動）；商品頁自動還原為置中閱讀卡片＋柔和背景；按 Delete 可返回上一頁。Alt+D 輸出診斷，Alt+9 開關腳本。
 // @author       lead (DeepSeek Harness)
 // @match        https://mobile.yangkeduo.com/*
@@ -545,6 +545,8 @@
   // 實測拼多多 H5：卡片是 generic clickable div（無 <a href>），
   // 點擊後整頁跳轉 goods.html?goods_id=<12位數>；卡片外還包一層欄位 wrapper。
   var lastGridClick = 0;
+  var navApi = null;
+  try { navApi = (typeof unsafeWindow !== 'undefined' && unsafeWindow.navigation) || window.navigation || null; } catch (e) { }
   var lastOpened = { url: '', at: 0 };
 
   function isDetailUrl(u) {
@@ -569,9 +571,19 @@
     return ok;
   }
 
-  function goodsUrl(goodsId) {
+  function goodsUrl(goodsId, card) {
     var u = new URL('/goods.html', location.origin);
     u.searchParams.set('goods_id', String(goodsId));
+    u.searchParams.set('page_from', '35');
+    u.searchParams.set('refer_page_name', 'index');
+    u.searchParams.set('refer_page_sn', '10002');
+    try {
+      var img = card && card.querySelector('img');
+      if (img && img.src) {
+        u.searchParams.set('thumb_url', img.src);
+        u.searchParams.set('_oak_gallery', img.src);
+      }
+    } catch (e) { }
     return u.href;
   }
 
@@ -620,14 +632,14 @@
             var val = attrs[k].value || '';
             var m = val.match(/goods_id[=:"'\s]*(\d{5,})/);
             if (!m && name.indexOf('data-') === 0 && /^\d{11,13}$/.test(val.trim())) m = [null, val.trim()];
-            if (m) return goodsUrl(m[1]);
+            if (m) return goodsUrl(m[1], card);
           }
         }
         var keys = Object.keys(els[j]);
         for (var r = 0; r < keys.length; r++) {
           if (keys[r].indexOf('__react') === 0) {
             var id = findGoodsIdInObject(els[j][keys[r]], 0, new Set());
-            if (id) return goodsUrl(id);
+            if (id) return goodsUrl(id, card);
           }
         }
       }
@@ -638,7 +650,7 @@
         for (var q = 0; q < pkeys.length; q++) {
           if (pkeys[q].indexOf('__react') === 0) {
             var pid = findGoodsIdInObject(p[pkeys[q]], 0, new Set());
-            if (pid) return goodsUrl(pid);
+            if (pid) return goodsUrl(pid, card);
           }
         }
         p = p.parentElement; hop++;
@@ -678,7 +690,7 @@
         if (isDetailUrl(au)) url = au.href;
       } catch (err) { }
     }
-    if (!url && card) url = goodsUrlFromCard(card);
+    if (!url && card && !navApi) url = goodsUrlFromCard(card);
     if (url && (inGrid || anchor)) {
       if (openInNewTab(url)) {
         e.preventDefault();
@@ -693,11 +705,10 @@
 
   // 後備攔截：整頁跳轉（location.href）用 Navigation API（Chrome）
   try {
-    var nav = (typeof unsafeWindow !== 'undefined' && unsafeWindow.navigation) || window.navigation;
-    if (nav && nav.addEventListener) {
-      nav.addEventListener('navigate', function (e) {
+    if (navApi && navApi.addEventListener) {
+      navApi.addEventListener('navigate', function (e) {
         if (!state.enabled || !isAllowedPage()) return;
-        if (Date.now() - lastGridClick > 2000) return;
+        if (Date.now() - lastGridClick > 3000) return;
         var dest;
         try { dest = new URL(e.destination.url); } catch (err) { return; }
         if (!isDetailUrl(dest)) return;
