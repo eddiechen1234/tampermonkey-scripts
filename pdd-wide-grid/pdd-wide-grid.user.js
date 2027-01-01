@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         拼多多寬屏多欄網格（預設6欄＋4/6欄切換）
 // @namespace    pdd-wide-grid
-// @version      1.3.1
+// @version      1.3.2
 // @description  把拼多多網頁/H5 商品流改為填滿視窗的多欄網格（預設6欄，右上角按鈕與 Alt+2/4/6 切換）；在商品流點商品會自動開新分頁（原分頁不動）；商品頁自動還原為置中閱讀卡片＋柔和背景；按 Delete 可返回上一頁。Alt+D 輸出診斷，Alt+9 開關腳本。
 // @author       lead (DeepSeek Harness)
 // @match        https://mobile.yangkeduo.com/*
@@ -558,7 +558,7 @@
     var ok = false;
     try {
       if (typeof GM_openInTab === 'function') {
-        GM_openInTab(url, { active: true, insert: true, setParent: true });
+        GM_openInTab(url, { active: false, insert: true, setParent: true });
         ok = true;
       }
     } catch (e) { }
