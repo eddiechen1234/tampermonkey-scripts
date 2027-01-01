@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         拼多多寬屏多欄網格（預設6欄＋4/6欄切換）
 // @namespace    pdd-wide-grid
-// @version      1.2.4
-// @description  把拼多多網頁/H5 商品流改為填滿視窗的多欄網格：預設6欄，右上角按鈕與 Alt+2/4/6 可切換欄數，Alt+0 恢復自動；修正捲動延遲載入卡片、標題兩行顯示、置中底欄。Alt+D 輸出診斷，Alt+9 開關腳本。
+// @version      1.2.5
+// @description  把拼多多網頁/H5 商品流（首頁／搜尋／分類）改為填滿視窗的多欄網格：預設6欄，右上角按鈕與 Alt+2/4/6 可切換欄數，Alt+0 恢復自動；點進商品詳情頁自動停用並還原原版版型。Alt+D 輸出診斷，Alt+9 開關腳本。
 // @author       lead (DeepSeek Harness)
 // @match        https://mobile.yangkeduo.com/*
 // @match        https://*.yangkeduo.com/*
@@ -42,6 +42,38 @@
   }
 
   var state = { enabled: true, cols: storeGet() };
+
+  // ---- 僅在商品流頁面（首頁／搜尋／分類）啟用，商品詳情頁自動停用 ----
+  function isAllowedPage() {
+    var path = (location.pathname || '/').toLowerCase();
+    var search = (location.search || '').toLowerCase();
+    if (/(^|[?&])goods_id=/.test(search)) return false;
+    if (/\/(goods|mall_page|order|checkout|cart|chat|login|address|coupon|personal|comment|after_sales)/.test(path)) {
+      return false;
+    }
+    return /^\/($|index\.html|home\.html|search_result\.html|catgoods\.html|classification\.html)/.test(path);
+  }
+
+  function cleanup() {
+    eachShadowDoc(function (doc) {
+      var st = doc.getElementById && doc.getElementById('pdd-wide-style');
+      if (st && st.parentNode) st.parentNode.removeChild(st);
+      [doc.documentElement, doc.body].forEach(function (el) {
+        if (!el || !el.style) return;
+        el.style.removeProperty('width');
+        el.style.removeProperty('max-width');
+        el.style.removeProperty('margin-left');
+        el.style.removeProperty('margin-right');
+      });
+      try {
+        Array.prototype.slice.call(doc.querySelectorAll('[data-pdd-cols]')).forEach(function (el) {
+          el.removeAttribute('data-pdd-cols');
+        });
+      } catch (e) {}
+    });
+    var bar = document.getElementById('pdd-wide-switcher');
+    if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+  }
 
   function autoCols(vw) {
     if (vw >= 1200) return 6;
@@ -408,7 +440,10 @@
   }
 
   function apply() {
-    if (!state.enabled) return false;
+    if (!state.enabled || !isAllowedPage()) {
+      cleanup();
+      return false;
+    }
     var ok = false;
     eachShadowDoc(function (doc) { if (applyInDoc(doc)) ok = true; });
     ensureSwitcher();
@@ -477,6 +512,18 @@
     if (resizeTimer) clearTimeout(resizeTimer);
     resizeTimer = setTimeout(function () { resizeTimer = null; apply(); }, 200);
   });
+
+  // SPA 路由切換（首頁 <-> 商品詳情頁）
+  ['pushState', 'replaceState'].forEach(function (fn) {
+    var orig = history[fn];
+    if (typeof orig !== 'function') return;
+    history[fn] = function () {
+      var ret = orig.apply(this, arguments);
+      debouncedApply();
+      return ret;
+    };
+  });
+  window.addEventListener('popstate', debouncedApply);
 
   // 初次與重試（頁面分階段渲染）
   var tries = 0;
