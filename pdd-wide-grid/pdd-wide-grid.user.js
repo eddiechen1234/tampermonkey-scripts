@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         拼多多寬屏多欄網格（預設6欄＋4/6欄切換）
 // @namespace    pdd-wide-grid
-// @version      1.2.7
-// @description  把拼多多網頁/H5 商品流改為填滿視窗的多欄網格（預設6欄，右上角按鈕與 Alt+2/4/6 切換）；點進商品頁自動還原為置中閱讀卡片＋柔和背景；按 Delete 可返回上一頁。Alt+D 輸出診斷，Alt+9 開關腳本。
+// @version      1.3.0
+// @description  把拼多多網頁/H5 商品流改為填滿視窗的多欄網格（預設6欄，右上角按鈕與 Alt+2/4/6 切換）；在商品流點商品會自動開新分頁（原分頁不動）；商品頁自動還原為置中閱讀卡片＋柔和背景；按 Delete 可返回上一頁。Alt+D 輸出診斷，Alt+9 開關腳本。
 // @author       lead (DeepSeek Harness)
 // @match        https://mobile.yangkeduo.com/*
 // @match        https://*.yangkeduo.com/*
@@ -14,6 +14,7 @@
 // @all-frames   true
 // @grant        GM_setValue
 // @grant        GM_getValue
+// @grant        GM_openInTab
 // ==/UserScript==
 
 (function () {
@@ -539,6 +540,90 @@
     console.log('[PDD-WIDE] roots=', info);
   }
 
+  // ---- 點商品開新分頁（原分頁停在商品流） --------------------------
+  var lastGridClick = 0;
+
+  function isDetailUrl(u) {
+    try {
+      return /(^|[?&])goods_id=/.test(u.search) || /\/goods(\.html)?(\/|$)/.test(u.pathname);
+    } catch (e) { return false; }
+  }
+
+  function openInNewTab(url) {
+    try {
+      if (typeof GM_openInTab === 'function') {
+        GM_openInTab(url, { active: true, insert: true, setParent: true });
+        return true;
+      }
+    } catch (e) { }
+    try { return !!window.open(url, '_blank', 'noopener'); } catch (e) { return false; }
+  }
+
+  // 從商品卡片裡找商品頁網址：<a href> 優先，其次 data 屬性裡的 goods_id
+  function goodsUrlFromCard(card) {
+    try {
+      var anchors = card.querySelectorAll('a[href]');
+      for (var i = 0; i < anchors.length; i++) {
+        var u = new URL(anchors[i].href, location.href);
+        if (isDetailUrl(u)) return u.href;
+      }
+      var els = [card].concat(Array.prototype.slice.call(card.querySelectorAll('*')));
+      for (var j = 0; j < els.length; j++) {
+        var attrs = els[j].attributes;
+        if (!attrs) continue;
+        for (var k = 0; k < attrs.length; k++) {
+          var name = attrs[k].name.toLowerCase();
+          var val = attrs[k].value || '';
+          var m = val.match(/goods_id[=:"'\s]*(\d{5,})/);
+          if (!m && /(goods|item|product)/.test(name) && /^\d{5,}$/.test(val.trim())) {
+            m = [null, val.trim()];
+          }
+          if (m) {
+            var gu = new URL('/goods.html', location.origin);
+            gu.searchParams.set('goods_id', m[1]);
+            return gu.href;
+          }
+        }
+      }
+    } catch (e) { }
+    return null;
+  }
+
+  document.addEventListener('click', function (e) {
+    if (!state.enabled || e.defaultPrevented) return;
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if (!isAllowedPage()) return;
+    var path = (e.composedPath && e.composedPath()) || [];
+    var anchor = null, card = null;
+    for (var i = 0; i < path.length; i++) {
+      var el = path[i];
+      if (!el || el.nodeType !== 1) continue;
+      if (el.id === 'pdd-wide-switcher' || el.id === 'pdd-back-btn') return;
+      if (/^(INPUT|TEXTAREA|SELECT|BUTTON)$/i.test(el.tagName) && el.closest && !el.closest('[data-pdd-cols]')) return;
+      if (!anchor && el.tagName === 'A' && el.href) anchor = el;
+      if (!card && el.parentElement && el.parentElement.hasAttribute &&
+          el.parentElement.hasAttribute('data-pdd-cols')) card = el;
+    }
+    var url = null;
+    if (anchor) {
+      try {
+        var au = new URL(anchor.href, location.href);
+        if (isDetailUrl(au)) url = au.href;
+      } catch (err) { }
+    }
+    if (!url && card) url = goodsUrlFromCard(card);
+    if (url) {
+      if (openInNewTab(url)) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      }
+      return;
+    }
+    // 卡片上找不到網址：先記下這次點擊，等 SPA 路由跳到商品頁時再攔（見下方 history hook）
+    if (card) lastGridClick = Date.now();
+  }, true);
+
   // ---- 鍵盤快捷鍵 -------------------------------------------------
   window.addEventListener('keydown', function (e) {
     if (!e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key === 'Delete') {
@@ -588,11 +673,30 @@
   });
 
   // SPA 路由切換（首頁 <-> 商品詳情頁）
+  // 後備攔截：點卡片後 1.5 秒內 SPA 跳到商品頁，就改開新分頁並把原分頁切回商品流
+  var restoringRoute = false;
   ['pushState', 'replaceState'].forEach(function (fn) {
     var orig = history[fn];
     if (typeof orig !== 'function') return;
     history[fn] = function () {
+      var prevUrl = location.href;
+      var wasFeed = isAllowedPage();
       var ret = orig.apply(this, arguments);
+      if (!restoringRoute && state.enabled && wasFeed && !isAllowedPage() &&
+          Date.now() - lastGridClick < 1500 && isDetailUrl(new URL(location.href))) {
+        lastGridClick = 0;
+        if (openInNewTab(location.href)) {
+          restoringRoute = true;
+          setTimeout(function () {
+            try {
+              if (fn === 'pushState') history.back();
+              else orig.call(history, null, '', prevUrl);
+            } catch (e) { }
+            restoringRoute = false;
+            debouncedApply();
+          }, 30);
+        }
+      }
       debouncedApply();
       return ret;
     };
